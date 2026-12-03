@@ -1,11 +1,18 @@
 "use server";
 
 import { randomUUID } from "node:crypto";
-import { cookies } from "next/headers";
+import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { BUCKET, db } from "@/lib/supabase";
 import { SESSION_COOKIE, SESSION_MAX_AGE, checkPassword, createToken, verifyToken } from "@/lib/session";
+import {
+  LOGIN_BLOCKED_MESSAGE,
+  clearLoginFailures,
+  clientIp,
+  isLoginBlocked,
+  recordLoginFailure,
+} from "@/lib/login-rate-limit";
 
 /** 서버 액션은 URL로 직접 호출될 수 있어 proxy와 별개로 매번 세션을 확인한다 */
 async function requireAdmin() {
@@ -30,7 +37,13 @@ const fail = (what: string, error: unknown) => {
 export type LoginState = { error: string } | null;
 
 export async function login(_prev: LoginState, fd: FormData): Promise<LoginState> {
-  if (!checkPassword(text(fd, "password"))) return { error: "비밀번호가 올바르지 않습니다." };
+  const ip = clientIp(await headers());
+  if (isLoginBlocked(ip)) return { error: LOGIN_BLOCKED_MESSAGE };
+  if (!checkPassword(text(fd, "password"))) {
+    recordLoginFailure(ip);
+    return { error: "비밀번호가 올바르지 않습니다." };
+  }
+  clearLoginFailures(ip);
 
   const store = await cookies();
   store.set(SESSION_COOKIE, createToken(), {
